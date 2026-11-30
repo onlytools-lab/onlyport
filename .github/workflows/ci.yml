@@ -26,13 +26,26 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-validation.txt
+
+      - name: Install validation dependencies
+        run: python -m pip install -r requirements-validation.txt
+
       - name: Compute version
         id: version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ($tag -match '^v(\d+\.\d+\.\d+)$') {
-            $version = $Matches[1]
+          $tag = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+              throw "Stable SemVer tag vMAJOR.MINOR.PATCH required; got $tag"
+            }
+            $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
           } else {
             $version = "1.0.0"
           }
@@ -81,6 +94,52 @@ jobs:
           Compress-Archive -Path "outputs\PortLensMaterial\*" -DestinationPath "outputs\$zipName" -Force
           Write-Host "Created outputs\$zipName"
 
+      - name: Prepare canonical release payloads
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "outputs\\PortLens-v$version-win-x64.msi" "dist\\onlyport-setup-v$version-windows-x64.msi"
+          Copy-Item "outputs\\PortLens-v$version-win-x64.zip" "dist\\onlyport-portable-v$version-windows-x64.zip"
+
+      - name: Generate Manifest and Checksums
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          python scripts/create_release_manifest.py --assets-dir dist --slug onlyport --version $version
+
+      - name: Validate canonical Release asset set
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $manifest = "dist\\onlyport-manifest-v$version-windows-x64.json"
+          python scripts/ods.py validate-config --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Product config validation failed" }
+          $tag = "v$version"
+          if ($env:GITHUB_REF -like 'refs/tags/*') { $tag = $env:GITHUB_REF_NAME }
+          python scripts/ods.py validate-assets --version $version --tag $tag --assets-dir dist --manifest $manifest --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Strict Release asset-set validation failed" }
+
+      - name: Validate standardized Release Notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $manifest = "dist\\onlyport-manifest-v$version-windows-x64.json"
+          $tag = $env:GITHUB_REF_NAME
+          $notes = "RELEASE_NOTES_v$version.md"
+          if (-not (Test-Path $notes)) { throw "Missing standardized Release Notes: $notes" }
+          python scripts/ods.py validate-release --notes $notes --version $version --tag $tag --assets-dir dist --manifest $manifest --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Strict Release Notes gate failed" }
+
+      - name: Upload canonical candidate assets
+        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnlyPort-release-candidate-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -88,12 +147,50 @@ jobs:
           path: outputs/PortLensMaterial
           retention-days: 7
 
-      - name: Create GitHub Release
+      - name: Create Draft GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: PortLens ${{ steps.version.outputs.version }}
+          draft: true
+          tag_name: ${{ github.ref_name }}
+          name: OnlyPort v${{ steps.version.outputs.version }}
+          body_path: RELEASE_NOTES_v${{ steps.version.outputs.version }}.md
           files: |
-            outputs/PortLens-v*.zip
-            outputs/PortLens-v*.msi
-          generate_release_notes: true
+            dist/*
+          fail_on_unmatched_files: true
+
+      - name: Download and verify Draft Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: pwsh
+        run: |
+          $tag = "v$env:VERSION"
+          $download = Join-Path $env:RUNNER_TEMP "onlyport-release-download"
+          New-Item -ItemType Directory -Force -Path $download | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $download
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download Draft Release assets" }
+          $manifest = Join-Path $download "onlyport-manifest-v$env:VERSION-windows-x64.json"
+          python scripts/ods.py validate-assets --version $env:VERSION --tag $tag --assets-dir $download --manifest $manifest --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Downloaded Draft Release assets failed strict validation" }
+          $assets = @(Get-ChildItem -LiteralPath $download -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [ordered]@{ name = $_.Name; size = $_.Length; sha256 = $hash }
+          })
+          [ordered]@{
+            schemaVersion = 1
+            product = "onlyport"
+            version = $env:VERSION
+            tag = $tag
+            sourceCommit = $env:GITHUB_SHA
+            assets = $assets
+          } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $env:RUNNER_TEMP "onlyport-release-download-audit.json") -Encoding utf8
+
+      - name: Upload independent downloaded-asset audit evidence
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnlyPort-release-download-audit-${{ github.sha }}
+          path: ${{ runner.temp }}/onlyport-release-download-audit.json
+          if-no-files-found: error

@@ -6,12 +6,16 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-def check(version, files):
+def check(version, files, base_dir=None, allow_absolute=False):
     if not files:
         raise ValueError("No version files configured")
     for name in files:
         p = Path(name)
-        if p.is_absolute() or ".." in p.parts or not p.is_file():
+        if not allow_absolute and (p.is_absolute() or ".." in p.parts):
+            raise ValueError(f"Invalid version file path: {name}")
+        if base_dir is not None:
+            p = Path(base_dir) / p
+        if not p.is_file():
             raise ValueError(f"Invalid or missing version file: {name}")
         if p.suffix == ".json":
             obj = json.loads(p.read_text(encoding="utf-8"))
