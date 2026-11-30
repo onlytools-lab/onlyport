@@ -40,9 +40,12 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ($tag -match '^v(\d+\.\d+\.\d+)$') {
-            $version = $Matches[1]
+          $tag = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+              throw "Stable SemVer tag vMAJOR.MINOR.PATCH required; got $tag"
+            }
+            $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
           } else {
             $version = "1.0.0"
           }
@@ -112,7 +115,9 @@ jobs:
           $manifest = "dist\\onlyport-manifest-v$version-windows-x64.json"
           python scripts/ods.py validate-config --config onlytools.config.json
           if ($LASTEXITCODE -ne 0) { throw "Product config validation failed" }
-          python scripts/ods.py validate-assets --version $version --tag "v$version" --assets-dir dist --manifest $manifest --config onlytools.config.json
+          $tag = "v$version"
+          if ($env:GITHUB_REF -like 'refs/tags/*') { $tag = $env:GITHUB_REF_NAME }
+          python scripts/ods.py validate-assets --version $version --tag $tag --assets-dir dist --manifest $manifest --config onlytools.config.json
           if ($LASTEXITCODE -ne 0) { throw "Strict Release asset-set validation failed" }
 
       - name: Validate standardized Release Notes
@@ -121,9 +126,10 @@ jobs:
         run: |
           $version = '${{ steps.version.outputs.version }}'
           $manifest = "dist\\onlyport-manifest-v$version-windows-x64.json"
+          $tag = $env:GITHUB_REF_NAME
           $notes = "RELEASE_NOTES_v$version.md"
           if (-not (Test-Path $notes)) { throw "Missing standardized Release Notes: $notes" }
-          python scripts/ods.py validate-release --notes $notes --version $version --tag "v$version" --assets-dir dist --manifest $manifest --config onlytools.config.json
+          python scripts/ods.py validate-release --notes $notes --version $version --tag $tag --assets-dir dist --manifest $manifest --config onlytools.config.json
           if ($LASTEXITCODE -ne 0) { throw "Strict Release Notes gate failed" }
 
       - name: Upload canonical candidate assets
@@ -146,6 +152,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          tag_name: ${{ github.ref_name }}
           name: OnlyPort v${{ steps.version.outputs.version }}
           body_path: RELEASE_NOTES_v${{ steps.version.outputs.version }}.md
           files: |
