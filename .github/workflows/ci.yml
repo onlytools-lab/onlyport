@@ -151,3 +151,39 @@ jobs:
           files: |
             dist/*
           fail_on_unmatched_files: true
+
+      - name: Download and verify Draft Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: pwsh
+        run: |
+          $tag = "v$env:VERSION"
+          $download = Join-Path $env:RUNNER_TEMP "onlyport-release-download"
+          New-Item -ItemType Directory -Force -Path $download | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $download
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download Draft Release assets" }
+          $manifest = Join-Path $download "onlyport-manifest-v$env:VERSION-windows-x64.json"
+          python scripts/ods.py validate-assets --version $env:VERSION --tag $tag --assets-dir $download --manifest $manifest --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Downloaded Draft Release assets failed strict validation" }
+          $assets = @(Get-ChildItem -LiteralPath $download -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [ordered]@{ name = $_.Name; size = $_.Length; sha256 = $hash }
+          })
+          [ordered]@{
+            schemaVersion = 1
+            product = "onlyport"
+            version = $env:VERSION
+            tag = $tag
+            sourceCommit = $env:GITHUB_SHA
+            assets = $assets
+          } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $env:RUNNER_TEMP "onlyport-release-download-audit.json") -Encoding utf8
+
+      - name: Upload independent downloaded-asset audit evidence
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnlyPort-release-download-audit-${{ github.sha }}
+          path: ${{ runner.temp }}/onlyport-release-download-audit.json
+          if-no-files-found: error
