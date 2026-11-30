@@ -92,36 +92,42 @@ jobs:
           Write-Host "Created outputs\$zipName"
 
       - name: Prepare canonical release payloads
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "outputs\PortLens-v$version-win-x64.msi" "dist\onlyport-setup-v$version-windows-x64.msi"
-          Copy-Item "outputs\PortLens-v$version-win-x64.zip" "dist\onlyport-portable-v$version-windows-x64.zip"
+          Copy-Item "outputs\\PortLens-v$version-win-x64.msi" "dist\\onlyport-setup-v$version-windows-x64.msi"
+          Copy-Item "outputs\\PortLens-v$version-win-x64.zip" "dist\\onlyport-portable-v$version-windows-x64.zip"
 
       - name: Generate Manifest and Checksums
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
           python scripts/create_release_manifest.py --assets-dir dist --slug onlyport --version $version
 
-      - name: Validate adopted Release asset policy
+      - name: Validate canonical Release asset set
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $manifest = "dist\\onlyport-manifest-v$version-windows-x64.json"
+          python scripts/ods.py validate-config --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Product config validation failed" }
+          python scripts/ods.py validate-assets --version $version --tag "v$version" --assets-dir dist --manifest $manifest --config onlytools.config.json
+          if ($LASTEXITCODE -ne 0) { throw "Strict Release asset-set validation failed" }
+
+      - name: Validate standardized Release Notes
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
-          $manifest = "dist\onlyport-manifest-v$version-windows-x64.json"
+          $manifest = "dist\\onlyport-manifest-v$version-windows-x64.json"
           $notes = "RELEASE_NOTES_v$version.md"
           if (-not (Test-Path $notes)) { throw "Missing standardized Release Notes: $notes" }
-          python scripts/ods.py validate-config --config onlytools.config.json
-          if ($LASTEXITCODE -ne 0) { throw "Product config validation failed" }
           python scripts/ods.py validate-release --notes $notes --version $version --tag "v$version" --assets-dir dist --manifest $manifest --config onlytools.config.json
-          if ($LASTEXITCODE -ne 0) { throw "Strict Release asset gate failed" }
+          if ($LASTEXITCODE -ne 0) { throw "Strict Release Notes gate failed" }
 
       - name: Upload canonical candidate assets
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: OnlyPort-release-candidate-${{ github.sha }}
