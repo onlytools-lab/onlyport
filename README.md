@@ -10,8 +10,10 @@ PortLens 是一款面向 Windows 开发者的本地端口监控工具。它会�
 
 从 [GitHub Releases](https://github.com/corizhang/portlens/releases/latest) 下载最新版：
 
-- **MSI 安装包**：`PortLens-vX.Y.Z-win-x64.msi`（推荐，支持自动更新）
-- **便携压缩包**：`PortLens-vX.Y.Z-win-x64.zip`（解压后直接运行 `PortLens.exe`）
+- **MSI 安装包**：`onlyport-setup-vX.Y.Z-windows-x64.msi`（推荐，支持自动更新）
+- **便携压缩包**：`onlyport-portable-vX.Y.Z-windows-x64.zip`（解压后直接运行 `PortLens.exe`）
+
+新版本使用 ONLYTOOLS Release Asset Naming Policy v1.0；既有历史 Release 的文件名保持不变。
 
 ## 功能特性
 
